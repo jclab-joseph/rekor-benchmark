@@ -1,0 +1,78 @@
+name: Daily Rekor benchmark
+
+on:
+  schedule:
+    # 03:00 KST every day (GitHub cron is UTC).
+    - cron: "0 18 * * *"
+  workflow_dispatch:
+    inputs:
+      v1_version:
+        description: Rekor v1 container tag (blank = latest stable release)
+        default: ""
+        type: string
+      v2_version:
+        description: Rekor v2 container tag (blank = latest stable release)
+        default: ""
+        type: string
+      virtual_users:
+        description: Concurrent virtual users
+        default: "20"
+        type: string
+      duration:
+        description: Measured duration per version
+        default: 60s
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: daily-rekor-benchmark
+  cancel-in-progress: false
+
+jobs:
+  benchmark:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      REKOR_V1_VERSION: ${{ inputs.v1_version || '' }}
+      REKOR_V2_VERSION: ${{ inputs.v2_version || '' }}
+      GH_TOKEN: ${{ github.token }}
+      VUS: ${{ inputs.virtual_users || '20' }}
+      DURATION: ${{ inputs.duration || '60s' }}
+      WARMUP: 10s
+      PAYLOAD_BYTES: "128"
+
+    steps:
+      - name: Check out benchmark
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Show Docker resources
+        run: |
+          docker version
+          docker compose version
+          lscpu
+          free -h
+
+      - name: Run v1 and v2 benchmark
+        run: make benchmark
+
+      - name: Publish job summary
+        if: always()
+        run: |
+          if [[ -f results/latest/report.md ]]; then
+            cat results/latest/report.md >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "## Benchmark failed before a report was generated" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload raw results, report, and service logs
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: rekor-benchmark-${{ github.run_id }}
+          path: results/
+          if-no-files-found: warn
+          retention-days: 30

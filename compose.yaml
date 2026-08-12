@@ -1,0 +1,106 @@
+name: rekor-benchmark
+
+services:
+  v1-mysql:
+    profiles: [v1]
+    platform: linux/amd64
+    image: gcr.io/trillian-opensource-ci/db_server:v1.4.0
+    environment:
+      MYSQL_ROOT_PASSWORD: zaphod
+      MYSQL_DATABASE: test
+      MYSQL_USER: test
+      MYSQL_PASSWORD: zaphod
+    healthcheck:
+      test: [CMD-SHELL, "mysqladmin -h 127.0.0.1 --user=$$MYSQL_USER --password=$$MYSQL_ROOT_PASSWORD -s ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+      start_period: 30s
+
+  v1-trillian-log-server:
+    profiles: [v1]
+    image: ghcr.io/sigstore/scaffolding/trillian_log_server:v1.7.3
+    command:
+      - --quota_system=noop
+      - --storage_system=mysql
+      - --mysql_uri=test:zaphod@tcp(v1-mysql:3306)/test?parseTime=true&interpolateParams=true
+      - --rpc_endpoint=0.0.0.0:8090
+      - --http_endpoint=0.0.0.0:8091
+      - --alsologtostderr
+    depends_on:
+      v1-mysql:
+        condition: service_healthy
+
+  v1-trillian-log-signer:
+    profiles: [v1]
+    image: ghcr.io/sigstore/scaffolding/trillian_log_signer:v1.7.3
+    command:
+      - --quota_system=noop
+      - --storage_system=mysql
+      - --mysql_uri=test:zaphod@tcp(v1-mysql:3306)/test?parseTime=true&interpolateParams=true
+      - --rpc_endpoint=0.0.0.0:8090
+      - --http_endpoint=0.0.0.0:8091
+      - --force_master
+      - --alsologtostderr
+    depends_on:
+      v1-mysql:
+        condition: service_healthy
+
+  rekor-v1:
+    profiles: [v1]
+    image: ghcr.io/sigstore/rekor/rekor-server:${REKOR_V1_VERSION:-latest}
+    command:
+      - serve
+      - --trillian_log_server.address=v1-trillian-log-server
+      - --trillian_log_server.port=8090
+      - --rekor_server.address=0.0.0.0
+      - --rekor_server.signer=memory
+      - --search_index.storage_provider=mysql
+      - --search_index.mysql.dsn=test:zaphod@tcp(v1-mysql:3306)/test?parseTime=true&interpolateParams=true
+      - --log_type=dev
+    ports:
+      - "3000:3000"
+      - "2112:2112"
+    depends_on:
+      v1-mysql:
+        condition: service_healthy
+      v1-trillian-log-server:
+        condition: service_started
+      v1-trillian-log-signer:
+        condition: service_started
+
+  v2-volume-init:
+    profiles: [v2]
+    image: busybox:1.37.0
+    user: "0:0"
+    command: [sh, -c, "chown -R 65532:65532 /var/lib/rekor"]
+    volumes:
+      - v2-storage:/var/lib/rekor
+
+  rekor-v2:
+    profiles: [v2]
+    image: ghcr.io/sigstore/rekor-tiles/posix:${REKOR_V2_VERSION:-latest}
+    command:
+      - rekor-server
+      - serve
+      - --http-address=0.0.0.0
+      - --grpc-address=0.0.0.0
+      - --hostname=rekor-v2-benchmark
+      - --storage-dir=/var/lib/rekor
+      - --signer-filepath=/var/run/rekor/signing-key.pem
+      - --checkpoint-interval=2s
+      - --persistent-antispam
+      - --log-level=warn
+    ports:
+      - "3003:3000"
+      - "3001:3001"
+      - "2114:2112"
+    volumes:
+      - v2-storage:/var/lib/rekor
+      - ./.benchmark/state/v2/signing-key.pem:/var/run/rekor/signing-key.pem:ro
+    depends_on:
+      v2-volume-init:
+        condition: service_completed_successfully
+
+volumes:
+  v2-storage: {}
